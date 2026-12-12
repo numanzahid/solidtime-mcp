@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import express from 'express';
 import type { Request, Response } from 'express';
 import { rateLimit } from 'express-rate-limit';
@@ -10,6 +11,7 @@ import { accountDetails, html, page, styles, tokenFields } from './pages.js';
 import { SolidTimeError, verifySolidTime } from './solidtime.js';
 import { Storage } from './storage.js';
 import type { Connection } from './storage.js';
+import { identifyClient, openToolAudit } from './tool-audit.js';
 import { buildMcp } from './tools.js';
 
 const tokenForm = z.object({ instance: z.string(), token: z.string().trim().regex(/^[\x21-\x7e]{1,8192}$/) });
@@ -17,6 +19,7 @@ const authorization = /^Bearer ([A-Za-z0-9_-]{20,256})$/i;
 const ticketSchema = z.string().regex(/^[a-f0-9]{64}$/);
 
 export async function buildApp(config: Config) {
+  const audit = openToolAudit(config.toolLogEnabled, config.toolLogDir);
   const storage = new Storage(config.databasePath, config.encryptionKey);
   let provider: Awaited<ReturnType<typeof makeProvider>>;
   try { provider = await makeProvider(config, storage); }
@@ -192,7 +195,13 @@ ${config.enableWrites ? '<label><input type="checkbox" name="write" value="yes">
     const mcp = buildMcp({ ...connection, allowWrite: config.enableWrites && connection.allowWrite });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => { void mcp.close().catch(() => {}); });
-    await mcp.connect(transport);
+    if (audit) {
+      const account_ref = createHmac('sha256', config.encryptionKey)
+        .update(`tool-audit\0${connection.origin}\0${connection.userId}`).digest('hex').slice(0, 24);
+      await mcp.connectWithAudit(transport, audit, { account_ref, client: identifyClient(req.get('user-agent')) });
+    } else {
+      await mcp.connect(transport);
+    }
     await transport.handleRequest(req, res);
   });
 

@@ -34,6 +34,26 @@ Visit `/account` with a valid token for the same SolidTime account to replace th
 - **Read**. Identify your account, list organizations, projects, tasks, clients, and tags, review your time entries, summarize completed work, and check the active timer.
 - **Write (opt-in)**. Log a completed entry, update an entry, and start or stop a timer. SolidTime applies the linked account's organization permissions.
 
+## Tool call logs
+
+Set `TOOL_LOG_ENABLED=true` to write `tool-calls.jsonl` under `TOOL_LOG_DIR` (default `./logs`). With Docker Compose, this is the host directory. Create it with mode `0700` and make it writable by container UID 1000 before enabling logging.
+
+Each entry contains a UTC timestamp, the tool, its outcome, duration, a client hint from the user agent, and a pseudonymous SolidTime account reference for this deployment. Tool arguments, returned data, headers, and tokens are excluded.
+
+Add a host logrotate rule with the absolute path to your log file. The app opens the current file for each write, and `create` preserves the original owner and group.
+
+```text
+/path/to/logs/tool-calls.jsonl {
+    daily
+    rotate 30
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0600
+}
+```
+
 ## Develop
 
 Use Node.js 24 or later. Run `npm ci` and `npm test` to exercise the OAuth and MCP flows with two accounts against a local SolidTime API fixture. To run the app locally, build it with `npm run build`, then run `node --env-file=.env dist/main.js`.

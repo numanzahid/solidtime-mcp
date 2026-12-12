@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { MCP_SCOPE } from './config.js';
 import { clientFor, SolidTimeError } from './solidtime.js';
 import type { Connection } from './storage.js';
+import { AuditedMcpServer } from './tool-audit.js';
 
 const uuid = z.uuid();
 const organization = { organization_id: uuid.describe('Organization ID from list_organizations') };
@@ -51,7 +51,7 @@ function validateDates(start: string | undefined, end: string | undefined) {
 }
 
 export function buildMcp(connection: Connection) {
-  const server = new McpServer({ name: 'solidtime-mcp', version: '0.1.0' }, {
+  const server = new AuditedMcpServer({ name: 'solidtime-mcp', version: '0.1.0' }, {
     instructions: 'Use list_organizations to find organization IDs. Time entries and summaries use the linked member. Find project, task, and tag IDs with the list tools. Ask for a timezone if the user gives an ambiguous time. Use get_active_timer before stopping a timer.',
   });
   const client = clientFor(connection);

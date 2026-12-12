@@ -1,6 +1,8 @@
 node_modules/
 dist/
 data/
+logs/
+tool-calls.jsonl*
 .env*
 !.env.example
 *.sqlite*

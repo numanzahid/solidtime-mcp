@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, request } from 'node:http';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rename, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -10,6 +10,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { buildApp } from '../dist/app.js';
 import { readConfig } from '../dist/config.js';
+import { openToolAudit } from '../dist/tool-audit.js';
 
 const callback = 'http://127.0.0.1:5555/callback';
 const pendingTicket = /name="ticket" value="([a-f0-9]{64})"/;
@@ -192,9 +193,14 @@ test('OAuth, tenant isolation, account management, token storage, and time tools
   const server = createServer();
   const base = await listen(server);
   const database = join(folder, 'vault.sqlite');
+  const logs = join(folder, 'logs');
+  const auditFile = join(logs, 'tool-calls.jsonl');
+  assert.equal(openToolAudit('false', logs), undefined);
+  await assert.rejects(stat(logs), { code: 'ENOENT' });
   const config = readConfig({ PUBLIC_ORIGIN: base, DATABASE_PATH: database,
     DATA_ENCRYPTION_KEY: randomBytes(32).toString('hex'), COOKIE_SIGNING_KEY: randomBytes(32).toString('hex'),
-    SOLIDTIME_INSTANCES: JSON.stringify([{ name: 'Fixture', origin: upstreamOrigin }]), ENABLE_WRITES: 'true', OAUTH_REDIRECT_URIS: callback });
+    SOLIDTIME_INSTANCES: JSON.stringify([{ name: 'Fixture', origin: upstreamOrigin }]), ENABLE_WRITES: 'true', OAUTH_REDIRECT_URIS: callback,
+    TOOL_LOG_ENABLED: 'true', TOOL_LOG_DIR: logs });
   let service = await buildApp(config);
   server.on('request', service.app);
   t.after(() => { server.close(); service.close(); });
@@ -248,6 +254,25 @@ test('OAuth, tenant isolation, account management, token storage, and time tools
   assert.equal((await call(aMcp, 'stop_timer', { entry_id: badOrg })).isError, true);
   assert.equal((await call(aMcp, 'stop_timer', { entry_id: timer.id })).structuredContent.data.id, timer.id);
   assert.equal((await call(aMcp, 'get_active_timer')).structuredContent.data, null);
+  assert.equal((await call(aMcp, 'unknown_private_tool_name')).isError, true);
+  assert.equal((await call(aMcp, 'list_time_entries')).isError, true);
+
+  const auditText = await readFile(auditFile, 'utf8');
+  const entries = auditText.trim().split('\n').map(line => JSON.parse(line));
+  const orgReads = entries.filter(entry => entry.tool === 'list_organizations' && entry.outcome === 'success');
+  assert.equal(orgReads.length, 2);
+  assert.notEqual(orgReads[0].account_ref, orgReads[1].account_ref);
+  assert.ok(entries.some(entry => entry.tool === 'list_time_entries' && entry.outcome === 'error'));
+  assert.ok(entries.some(entry => entry.tool === 'unrecognized' && entry.outcome === 'error'));
+  for (const secret of [alice.token, a.tokens.access_token, alice.user, alice.org, 'Alice', 'Test entry', 'unknown_private_tool_name']) {
+    assert.ok(!auditText.includes(secret));
+  }
+  assert.equal((await stat(auditFile)).mode & 0o777, 0o600);
+  await rename(auditFile, auditFile + '.1');
+  assert.equal((await call(aMcp, 'get_profile')).structuredContent.name, 'Alice');
+  const afterRotation = JSON.parse(await readFile(auditFile, 'utf8'));
+  assert.equal(afterRotation.tool, 'get_profile');
+  assert.equal(afterRotation.account_ref, orgReads[0].account_ref);
 
   // Open the database again before using an existing connection.
   server.removeListener('request', service.app);
