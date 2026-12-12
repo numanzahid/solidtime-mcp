@@ -1,0 +1,30 @@
+name: solidtime-mcp
+services:
+  mcp:
+    build: .
+    init: true
+    environment:
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?Set PUBLIC_ORIGIN in .env}
+      TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-0}
+      DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:?Generate DATA_ENCRYPTION_KEY}
+      COOKIE_SIGNING_KEY: ${COOKIE_SIGNING_KEY:?Generate COOKIE_SIGNING_KEY}
+      SOLIDTIME_INSTANCES: ${SOLIDTIME_INSTANCES:-}
+      OAUTH_REDIRECT_URIS: ${OAUTH_REDIRECT_URIS:-}
+      ENABLE_WRITES: ${ENABLE_WRITES:-false}
+    ports:
+      - "127.0.0.1:${PORT:-3000}:3000"
+    volumes:
+      - data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/health').then(res => { if (!res.ok) process.exit(1) }).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 3s
+      start_period: 10s
+      retries: 3
+volumes:
+  data:
