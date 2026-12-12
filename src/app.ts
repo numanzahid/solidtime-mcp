@@ -62,8 +62,15 @@ export async function buildApp(config: Config) {
     }).type('html').send(page(title, content));
   }
 
-  function sameOrigin(req: Request, res: Response, next: () => void) {
-    if (req.get('origin') !== config.origin) { res.sendStatus(403); return; }
+  function sameOriginForm(req: Request, res: Response, next: () => void) {
+    const origin = req.get('origin');
+    // With no-referrer, Firefox can send a null Origin for a same-origin form navigation.
+    const privateNavigation = origin === 'null'
+      && req.get('sec-fetch-site') === 'same-origin'
+      && req.get('sec-fetch-mode') === 'navigate'
+      && req.get('sec-fetch-dest') === 'document'
+      && req.is('application/x-www-form-urlencoded');
+    if (origin !== config.origin && !privateNavigation) { res.sendStatus(403); return; }
     next();
   }
 
@@ -90,7 +97,7 @@ ${message ? `<p role="alert">${html(message)}</p>` : ''}
   app.get('/style.css', (_req, res) => { res.type('css').send(styles); });
 
   app.get('/account', (_req, res) => showTokenForm(res));
-  app.post('/account', sameOrigin, formLimit, formParser, async (req, res) => {
+  app.post('/account', sameOriginForm, formLimit, formParser, async (req, res) => {
     try {
       const verified = await checkToken(req);
       const ticket = storage.savePending(verified, 'manage');
@@ -100,7 +107,7 @@ ${message ? `<p role="alert">${html(message)}</p>` : ''}
 <button name="action" value="replace">Replace token</button><button name="action" value="disconnect" class="secondary">Disconnect all</button></div></form>`);
     } catch (error) { showTokenForm(res, undefined, error instanceof SolidTimeError ? error.message : 'Could not verify this SolidTime account.'); }
   });
-  app.post('/account/change', sameOrigin, formLimit, formParser, (req, res) => {
+  app.post('/account/change', sameOriginForm, formLimit, formParser, (req, res) => {
     const parsed = z.object({ ticket: ticketSchema, action: z.enum(['replace', 'disconnect']) }).safeParse(req.body);
     const pending = parsed.success ? storage.takePending(parsed.data.ticket, 'manage') : undefined;
     if (!pending || !parsed.success || !config.instances.has(pending.origin)) {
@@ -120,7 +127,7 @@ ${message ? `<p role="alert">${html(message)}</p>` : ''}
       || !isAllowedRedirect(String(details.params.redirect_uri), config)) { res.sendStatus(404); return; }
     showTokenForm(res, displayClient(details), undefined, callbackOrigin(details));
   });
-  app.post('/link/:uid', sameOrigin, formLimit, formParser, async (req, res) => {
+  app.post('/link/:uid', sameOriginForm, formLimit, formParser, async (req, res) => {
     const interaction = await provider.interactionDetails(req, res);
     if (interaction.uid !== req.params.uid || interaction.prompt.name !== 'login'
       || !isAllowedRedirect(String(interaction.params.redirect_uri), config)) { res.sendStatus(404); return; }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { createServer } from 'node:http';
+import { createServer, request } from 'node:http';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -70,15 +70,33 @@ function mockSolidTime(accounts) {
 function browser(base) {
   const cookies = new Map();
   return async (url, form, options = {}) => {
-    const response = await fetch(new URL(url, base), {
-      redirect: 'manual',
-      ...options,
-      headers: {
-        ...(form && { 'Content-Type': 'application/x-www-form-urlencoded', ...(url !== '/token' && { Origin: base }) }),
-        Cookie: Array.from(cookies, ([name, value]) => `${name}=${value}`).join('; '),
-        ...options.headers,
-      },
-      ...(form && { method: 'POST', body: new URLSearchParams(form) }),
+    // Send browser headers verbatim. Fetch supplies its own Sec-Fetch-Mode.
+    const body = form && new URLSearchParams(form).toString();
+    const response = await new Promise((resolve, reject) => {
+      const outgoing = request(new URL(url, base), {
+        method: form ? 'POST' : 'GET',
+        headers: {
+          ...(form && {
+            'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(body),
+            ...(url !== '/token' && { Origin: base }),
+          }),
+          Cookie: Array.from(cookies, ([name, value]) => `${name}=${value}`).join('; '),
+          ...options.headers,
+        },
+      }, incoming => {
+        const chunks = [];
+        incoming.on('data', chunk => chunks.push(chunk));
+        incoming.on('error', reject);
+        incoming.on('end', () => {
+          const headers = new Headers();
+          for (const [name, values] of Object.entries(incoming.headersDistinct)) {
+            for (const value of values) headers.append(name, value);
+          }
+          resolve(new Response(chunks.length ? Buffer.concat(chunks) : null, { status: incoming.statusCode, headers }));
+        });
+      });
+      outgoing.on('error', reject);
+      outgoing.end(body);
     });
     for (const cookie of response.headers.getSetCookie()) {
       const [name, value] = cookie.split(';')[0].split('=');
@@ -89,7 +107,7 @@ function browser(base) {
   };
 }
 
-async function openConnection(base, client, upstream, account, { allowWrite, includeResource = true, web = browser(base) } = {}) {
+async function openConnection(base, client, upstream, account, { allowWrite, includeResource = true, privateNavigation = false, web = browser(base) } = {}) {
   const verifier = randomBytes(32).toString('base64url');
   const challenge = createHash('sha256').update(verifier).digest('base64url');
   const authorization = new URLSearchParams({
@@ -101,17 +119,30 @@ async function openConnection(base, client, upstream, account, { allowWrite, inc
   assert.equal(begin.status, 303, await begin.text());
   const link = begin.headers.get('location');
   assert.match(link, /\/link\//);
-  assert.match(await (await web(link)).text(), /Personal API token/);
+  const linkPage = await web(link);
+  assert.equal(linkPage.headers.get('referrer-policy'), 'no-referrer');
+  assert.match(await linkPage.text(), /Personal API token/);
   const wrongOrigin = await web(link, { instance: upstream, token: account.token }, { headers: { Origin: 'https://example.net' } });
   assert.equal(wrongOrigin.status, 403);
-  const preview = await web(link, { instance: upstream, token: account.token });
+  const firefoxHeaders = { Origin: 'null', 'Sec-Fetch-Site': 'same-origin', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' };
+  if (privateNavigation) {
+    const form = { instance: upstream, token: account.token };
+    for (const headers of [
+      { Origin: 'null' },
+      { ...firefoxHeaders, 'Sec-Fetch-Site': 'same-site' },
+      { ...firefoxHeaders, 'Sec-Fetch-Site': 'cross-site' },
+      { ...firefoxHeaders, Origin: 'https://example.net' },
+    ]) assert.equal((await web(link, form, { headers })).status, 403);
+  }
+  const navigation = privateNavigation ? { headers: firefoxHeaders } : undefined;
+  const preview = await web(link, { instance: upstream, token: account.token }, navigation);
   assert.equal(preview.status, 200);
   const body = await preview.text();
   assert.ok(body.includes(account.name));
   assert.ok(!body.includes(account.token));
   const ticket = pendingTicket.exec(body)?.[1];
   assert.ok(ticket, body);
-  const confirm = await web(link, { action: 'confirm', ticket, ...(allowWrite && { write: 'yes' }) });
+  const confirm = await web(link, { action: 'confirm', ticket, ...(allowWrite && { write: 'yes' }) }, navigation);
   assert.equal(confirm.status, 303, await confirm.text());
   let resumed = await web(confirm.headers.get('location'));
   if (resumed.status === 200) {
@@ -192,7 +223,7 @@ test('OAuth, tenant isolation, account management, token storage, and time tools
   const raw = await fetch(`${base}/mcp`, { headers: { Authorization: `Bearer ${alice.token}` } });
   assert.equal(raw.status, 401);
   const a = await openConnection(base, client, upstreamOrigin, alice, { allowWrite: true });
-  const b = await openConnection(base, client, upstreamOrigin, blair, { includeResource: false, web: a.web });
+  const b = await openConnection(base, client, upstreamOrigin, blair, { includeResource: false, privateNavigation: true, web: a.web });
   const aMcp = await connectMcp(base, a.tokens.access_token);
   const bMcp = await connectMcp(base, b.tokens.access_token);
   t.after(async () => { await aMcp.close(); await bMcp.close(); });
