@@ -25,5 +25,6 @@
     "start": "node dist/main.js",
     "test": "npm run build && node --test test/*.test.mjs"
   },
-  "description": "Connect SolidTime to AI tools through the Model Context Protocol"
+  "description": "Connect SolidTime to AI tools through the Model Context Protocol",
+  "private": true
 }
