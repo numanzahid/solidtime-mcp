@@ -5,12 +5,13 @@ import { createServer, request } from 'node:http';
 import { mkdtemp, readFile, rename, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout } from 'node:timers/promises';
 import { test } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { buildApp } from '../dist/app.js';
 import { readConfig } from '../dist/config.js';
-import { openToolAudit } from '../dist/tool-audit.js';
+import { openAppAudit } from '../dist/app-audit.js';
 
 const callback = 'http://127.0.0.1:5555/callback';
 const pendingTicket = /name="ticket" value="([a-f0-9]{64})"/;
@@ -194,19 +195,21 @@ test('OAuth, tenant isolation, account management, token storage, and time tools
   const base = await listen(server);
   const database = join(folder, 'vault.sqlite');
   const logs = join(folder, 'logs');
-  const auditFile = join(logs, 'tool-calls.jsonl');
-  assert.equal(openToolAudit('false', logs), undefined);
+  const auditFile = join(logs, 'app.jsonl');
+  assert.equal(openAppAudit('false', logs), undefined);
   await assert.rejects(stat(logs), { code: 'ENOENT' });
   const config = readConfig({ PUBLIC_ORIGIN: base, DATABASE_PATH: database,
     DATA_ENCRYPTION_KEY: randomBytes(32).toString('hex'), COOKIE_SIGNING_KEY: randomBytes(32).toString('hex'),
     SOLIDTIME_INSTANCES: JSON.stringify([{ name: 'Fixture', origin: upstreamOrigin }]), ENABLE_WRITES: 'true', OAUTH_REDIRECT_URIS: callback,
-    TOOL_LOG_ENABLED: 'true', TOOL_LOG_DIR: logs });
+    APP_LOG_ENABLED: 'true', APP_LOG_DIR: logs });
   let service = await buildApp(config);
   server.on('request', service.app);
   t.after(() => { server.close(); service.close(); });
 
   const unauthenticated = await fetch(`${base}/mcp`);
   assert.equal(unauthenticated.status, 401);
+  const missing = await fetch(`${base}/unlogged-private-path?unlogged-private-query=1`);
+  assert.equal(missing.status, 404);
   assert.match(unauthenticated.headers.get('www-authenticate'), /oauth-protected-resource\/mcp/);
   const protectedResource = await (await fetch(`${base}/.well-known/oauth-protected-resource/mcp`)).json();
   assert.deepEqual(protectedResource.authorization_servers, [base]);
@@ -257,21 +260,42 @@ test('OAuth, tenant isolation, account management, token storage, and time tools
   assert.equal((await call(aMcp, 'unknown_private_tool_name')).isError, true);
   assert.equal((await call(aMcp, 'list_time_entries')).isError, true);
 
-  const auditText = await readFile(auditFile, 'utf8');
-  const entries = auditText.trim().split('\n').map(line => JSON.parse(line));
-  const orgReads = entries.filter(entry => entry.tool === 'list_organizations' && entry.outcome === 'success');
+  async function readAudit(until) {
+    for (let attempt = 0; attempt < 25; attempt++) {
+      const text = await readFile(auditFile, 'utf8');
+      const entries = text.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+      if (until(entries)) return { text, entries };
+      await setTimeout(20);
+    }
+    assert.fail('Expected MCP app log entry was not written');
+  }
+  const { text: auditText, entries } = await readAudit(rows =>
+    rows.some(entry => entry.event === 'tool_call' && entry.tool === 'list_time_entries' && entry.outcome === 'error'
+      && rows.some(request => request.event === 'http_request' && request.request_id === entry.request_id)));
+  const orgReads = entries.filter(entry => entry.event === 'tool_call' && entry.tool === 'list_organizations' && entry.outcome === 'success');
   assert.equal(orgReads.length, 2);
   assert.notEqual(orgReads[0].account_ref, orgReads[1].account_ref);
   assert.ok(entries.some(entry => entry.tool === 'list_time_entries' && entry.outcome === 'error'));
   assert.ok(entries.some(entry => entry.tool === 'unrecognized' && entry.outcome === 'error'));
-  for (const secret of [alice.token, a.tokens.access_token, alice.user, alice.org, 'Alice', 'Test entry', 'unknown_private_tool_name']) {
+  assert.ok(entries.some(entry => entry.event === 'http_request' && entry.route === '/mcp' && entry.status === 401));
+  assert.ok(entries.some(entry => entry.event === 'http_request' && entry.route === 'unmatched' && entry.status === 404));
+  assert.ok(entries.some(entry => entry.event === 'http_request' && entry.route === '/link/:uid' && entry.action === 'approve' && entry.status === 303));
+  for (const call of orgReads) {
+    const request = entries.find(entry => entry.event === 'http_request' && entry.request_id === call.request_id);
+    assert.equal(request?.route, '/mcp');
+    assert.deepEqual(request.mcp_methods, ['tools/call']);
+    assert.equal(request.account_ref, call.account_ref);
+  }
+  for (const secret of [alice.token, a.tokens.access_token, alice.user, alice.org, 'Alice', 'Test entry',
+    'unknown_private_tool_name', 'unlogged-private-path', 'unlogged-private-query']) {
     assert.ok(!auditText.includes(secret));
   }
   assert.equal((await stat(auditFile)).mode & 0o777, 0o600);
   await rename(auditFile, auditFile + '.1');
   assert.equal((await call(aMcp, 'get_profile')).structuredContent.name, 'Alice');
-  const afterRotation = JSON.parse(await readFile(auditFile, 'utf8'));
-  assert.equal(afterRotation.tool, 'get_profile');
+  const rotated = await readAudit(rows => rows.some(entry => entry.event === 'http_request' && entry.route === '/mcp'));
+  const afterRotation = rotated.entries.find(entry => entry.event === 'tool_call' && entry.tool === 'get_profile');
+  assert.ok(afterRotation);
   assert.equal(afterRotation.account_ref, orgReads[0].account_ref);
 
   // Open the database again before using an existing connection.

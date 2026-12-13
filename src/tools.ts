@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { MCP_SCOPE } from './config.js';
 import { clientFor, SolidTimeError } from './solidtime.js';
 import type { Connection } from './storage.js';
-import { AuditedMcpServer } from './tool-audit.js';
+import { AuditedMcpServer } from './app-audit.js';
 
 const uuid = z.uuid();
 const organization = { organization_id: uuid.describe('Organization ID from list_organizations') };

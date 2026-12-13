@@ -15,6 +15,6 @@ try {
   });
   for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => server.close(close));
 } catch {
-  console.error('Could not start SolidTime MCP. Check the environment variables, database, and tool log permissions.');
+  console.error('Could not start SolidTime MCP. Check the environment variables, database, and app log permissions.');
   process.exitCode = 1;
 }

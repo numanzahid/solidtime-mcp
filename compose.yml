@@ -11,13 +11,13 @@ services:
       SOLIDTIME_INSTANCES: ${SOLIDTIME_INSTANCES:-}
       OAUTH_REDIRECT_URIS: ${OAUTH_REDIRECT_URIS:-}
       ENABLE_WRITES: ${ENABLE_WRITES:-false}
-      TOOL_LOG_ENABLED: ${TOOL_LOG_ENABLED:-false}
-      TOOL_LOG_DIR: /tool-logs
+      APP_LOG_ENABLED: ${APP_LOG_ENABLED:-${TOOL_LOG_ENABLED:-false}}
+      APP_LOG_DIR: /app-logs
     ports:
       - "127.0.0.1:${PORT:-3000}:3000"
     volumes:
       - data:/data
-      - ${TOOL_LOG_DIR:-./logs}:/tool-logs
+      - ${APP_LOG_DIR:-${TOOL_LOG_DIR:-./logs}}:/app-logs
     read_only: true
     cap_drop: [ALL]
     security_opt:

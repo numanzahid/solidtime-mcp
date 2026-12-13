@@ -34,16 +34,16 @@ Visit `/account` with a valid token for the same SolidTime account to replace th
 - **Read**. Identify your account, list organizations, projects, tasks, clients, and tags, review your time entries, summarize completed work, and check the active timer.
 - **Write (opt-in)**. Log a completed entry, update an entry, and start or stop a timer. SolidTime applies the linked account's organization permissions.
 
-## Tool call logs
+## Application audit log
 
-Set `TOOL_LOG_ENABLED=true` to write `tool-calls.jsonl` under `TOOL_LOG_DIR` (default `./logs`). With Docker Compose, this is the host directory. Create it with mode `0700` and make it writable by container UID 1000 before enabling logging.
+Set `APP_LOG_ENABLED=true` to write `app.jsonl` under `APP_LOG_DIR` (default `./logs`). With Docker Compose, this is the host directory. Create it with mode `0700` and make it writable by container UID 1000 before enabling logging. The previous `TOOL_LOG_ENABLED` and `TOOL_LOG_DIR` settings still work.
 
-Each entry contains a UTC timestamp, the tool, its outcome, duration, a client hint from the user agent, and a pseudonymous SolidTime account reference for this deployment. Tool arguments, returned data, headers, and tokens are excluded.
+HTTP entries record the time, method, route, status, duration, peer IP, and available client and forwarded IP hints. Tool entries record the tool and its outcome. Both share a generated request ID and include a pseudonymous SolidTime account reference when known. Auth forms also record the action taken. Raw URLs and queries, credentials, arguments, and returned data stay out of the file.
 
 Add a host logrotate rule with the absolute path to your log file. The app opens the current file for each write, and `create` preserves the original owner and group.
 
 ```text
-/path/to/logs/tool-calls.jsonl {
+/path/to/logs/app.jsonl {
     daily
     rotate 30
     compress

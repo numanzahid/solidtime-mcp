@@ -60,8 +60,8 @@ export function readConfig(env: NodeJS.ProcessEnv) {
     host: env.HOST ?? '127.0.0.1',
     databasePath: env.DATABASE_PATH ?? './data/solidtime-mcp.sqlite',
     enableWrites: env.ENABLE_WRITES === 'true',
-    toolLogEnabled: env.TOOL_LOG_ENABLED,
-    toolLogDir: env.TOOL_LOG_DIR || undefined,
+    appLogEnabled: env.APP_LOG_ENABLED ?? env.TOOL_LOG_ENABLED,
+    appLogDir: env.APP_LOG_DIR || env.TOOL_LOG_DIR || undefined,
   };
 }
 
